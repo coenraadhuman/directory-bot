@@ -12,8 +12,6 @@ useradd -m -u $USER_ID -g $GROUP_ID -s /bin/bash $USERNAME || true
 
 # Change ownership of home directory (just in case)
 chown -Rv $USER_ID:$GROUP_ID /home/$USERNAME
-chown -Rv $USER_ID:$GROUP_ID /config
-chown -Rv $USER_ID:$GROUP_ID /app
 
 # Execute the container command as the created user
 exec gosu $USERNAME "$@"

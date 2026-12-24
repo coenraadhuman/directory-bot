@@ -10,21 +10,15 @@ use log::{error, info, warn};
 use walkdir::WalkDir;
 
 use crate::config::Config;
-use crate::filebot::Filebot;
 
 pub struct Syncer<'a> {
     config: &'a Config,
-    filebot: Option<&'a Filebot>,
     stop: &'a AtomicBool,
 }
 
 impl<'a> Syncer<'a> {
-    pub fn new(config: &'a Config, filebot: Option<&'a Filebot>, stop: &'a AtomicBool) -> Self {
-        Self {
-            config,
-            filebot,
-            stop,
-        }
+    pub fn new(config: &'a Config, stop: &'a AtomicBool) -> Self {
+        Self { config, stop }
     }
 
     pub fn run(&self) {
@@ -91,21 +85,11 @@ impl<'a> Syncer<'a> {
             return;
         }
 
-        let renamed = self
-            .filebot
-            .and_then(|filebot| filebot.renamed_path(source_file, &self.config.target_directory));
-        if self.filebot.is_some() && self.config.filebot_skip_failed && renamed.is_none() {
-            error!("Could not rename: {}", source_file.display());
-            return;
-        }
-
-        let Some(link) = renamed.or_else(|| {
-            rebase(
-                source_file,
-                &self.config.source_directory,
-                &self.config.target_directory,
-            )
-        }) else {
+        let Some(link) = rebase(
+            source_file,
+            &self.config.source_directory,
+            &self.config.target_directory,
+        ) else {
             return;
         };
 

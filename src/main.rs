@@ -1,6 +1,4 @@
 mod config;
-mod filebot;
-mod persistence;
 mod properties;
 mod sync;
 
@@ -10,12 +8,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use log::info;
 
 use crate::config::Config;
-use crate::filebot::Filebot;
-use crate::persistence::RenameStore;
 use crate::sync::Syncer;
 
 const MINIMUM_PAUSE: Duration = Duration::from_secs(10);
@@ -26,17 +22,7 @@ fn main() -> Result<()> {
     let config = Config::load()?;
     let stop = install_signal_handlers()?;
 
-    let store = RenameStore::open(&config.database_path)
-        .with_context(|| format!("Could not open database {}", config.database_path.display()))?;
-
-    let filebot = config
-        .filebot_rename
-        .then(|| Filebot::new(config.filebot_format.clone(), store));
-    if let Some(filebot) = &filebot {
-        filebot.activate(&config.configuration_directory);
-    }
-
-    let syncer = Syncer::new(&config, filebot.as_ref(), &stop);
+    let syncer = Syncer::new(&config, &stop);
 
     loop {
         info!("Executing sync");

@@ -21,11 +21,8 @@ jobs:
       - run: cargo test --locked
 
   docker:
-    name: Docker image (${{ matrix.dockerfile }})
+    name: Docker image
     runs-on: ubuntu-latest
-    strategy:
-      matrix:
-        dockerfile: [Dockerfile, filebot.Dockerfile]
     steps:
       - uses: actions/checkout@v7
-      - run: docker build -f src/docker/${{ matrix.dockerfile }} .
+      - run: docker build -f src/docker/Dockerfile .

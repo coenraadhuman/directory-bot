@@ -1,7 +1,7 @@
 //! Runs the real binary against temporary directories.
 
 use std::fs;
-use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread::sleep;
@@ -18,7 +18,7 @@ impl Bot {
         let bot = Self {
             root: tempfile::tempdir().unwrap(),
         };
-        for directory in ["config", "source", "target", "bin"] {
+        for directory in ["config", "source", "target"] {
             fs::create_dir(bot.path(directory)).unwrap();
         }
         let base = format!(
@@ -43,13 +43,7 @@ impl Bot {
 
     fn command(&self) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_directory-bot"));
-        let path = format!(
-            "{}:{}",
-            self.path("bin").display(),
-            std::env::var("PATH").unwrap()
-        );
         command
-            .env("PATH", path)
             .env("DIRECTORY_BOT_CONFIGURATION_DIRECTORY", self.path("config"))
             .env("DIRECTORY_BOT_SINGLE_EXECUTION", "true");
         command
@@ -184,38 +178,21 @@ fn nested_target_does_not_feed_on_itself() {
 }
 
 #[test]
-fn asks_filebot_once_and_skips_failures() {
-    let bot = Bot::new("filebot.rename.enable=true\nfilebot.rename.format={ plex.id }\n");
-    bot.write("source/known.mkv", "k");
-    bot.write("source/unknown.mkv", "u");
-    let script = format!(
-        r#"#!/bin/sh
-echo "$@" >> '{0}/calls'
-[ "$1" = --license ] && exit 0
-case "$2 ${{10}}" in
-  *"/known.mkv TheMovieDB") echo "[TEST] from [$2] to [$6/Known (2020)/Known.mkv]" ;;
-esac
-"#,
-        bot.root.path().display()
-    );
-    let filebot = bot.write("bin/filebot", &script);
-    fs::set_permissions(&filebot, fs::Permissions::from_mode(0o755)).unwrap();
+fn needs_only_environment_variables() {
+    let bot = Bot::new("");
+    fs::remove_dir_all(bot.path("config")).unwrap();
+    bot.write("source/a.mkv", "a");
 
-    let calls = |file: &str| {
-        fs::read_to_string(bot.path("calls"))
-            .unwrap()
-            .lines()
-            .filter(|line| line.contains(file))
-            .count()
-    };
-
-    let log = bot.sync();
-    assert_eq!(bot.target_files(), ["Known (2020)/Known.mkv"]);
-    assert!(log.contains("Could not rename"), "{log}");
-    assert_eq!((calls("/known.mkv"), calls("/unknown.mkv")), (2, 4));
-
-    bot.sync();
-    assert_eq!(calls("/known.mkv"), 2, "second run should use the database");
+    let output = bot
+        .command()
+        .env("DIRECTORY_BOT_SOURCE_DIRECTORY", bot.path("source"))
+        .env("DIRECTORY_BOT_TARGET_DIRECTORY", bot.path("target"))
+        .output()
+        .unwrap();
+    let log = String::from_utf8(output.stdout).unwrap();
+    assert!(output.status.success() && !log.contains("ERROR"), "{log}");
+    assert_eq!(bot.target_files(), ["a.mkv"]);
+    assert!(!bot.path("config").exists());
 }
 
 #[test]

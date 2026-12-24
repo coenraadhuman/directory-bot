@@ -129,10 +129,10 @@ mod tests {
     }
 
     #[test]
-    fn keeps_filebot_format_and_trailing_blanks() {
+    fn keeps_trailing_blanks() {
         assert_eq!(
-            pairs("filebot.rename.format={ plex.id } "),
-            [pair("filebot.rename.format", "{ plex.id } ")]
+            pairs("skip.file.extensions=.a b "),
+            [pair("skip.file.extensions", ".a b ")]
         );
     }
 

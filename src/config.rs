@@ -1,49 +1,38 @@
 use std::collections::HashMap;
 use std::env;
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, ensure};
-use log::{error, info, warn};
+use log::{error, info};
 
 use crate::properties;
 
 const CONFIGURATION_DIRECTORY: &str = "configuration.directory";
-const DATABASE_CONNECTION: &str = "database.connection";
 const SINGLE_EXECUTION: &str = "single.execution";
 const AVOID_VALID_OVERWRITE: &str = "symlink.creation.avoid.valid.overwrite";
 const SKIP_FILE_EXTENSIONS: &str = "skip.file.extensions";
-const FILEBOT_RENAME_ENABLE: &str = "filebot.rename.enable";
-const FILEBOT_RENAME_FORMAT: &str = "filebot.rename.format";
-const FILEBOT_SKIP_RENAME_FAILED_FILES: &str = "filebot.skip.rename.failed.files";
 const SOURCE_DIRECTORY: &str = "source.directory";
 const TARGET_DIRECTORY: &str = "target.directory";
 
 /// Every setting with its default. `a.b` is read from the environment as `DIRECTORY_BOT_A_B`.
-const SETTINGS: [(&str, Option<&str>); 9] = [
+const SETTINGS: [(&str, Option<&str>); 6] = [
     (CONFIGURATION_DIRECTORY, Some("/config")),
     (SINGLE_EXECUTION, Some("false")),
     (AVOID_VALID_OVERWRITE, Some("true")),
     (SKIP_FILE_EXTENSIONS, None),
-    (FILEBOT_RENAME_ENABLE, Some("false")),
-    (FILEBOT_RENAME_FORMAT, Some("{ plex.id }")),
-    (FILEBOT_SKIP_RENAME_FAILED_FILES, Some("true")),
     (SOURCE_DIRECTORY, None),
     (TARGET_DIRECTORY, None),
 ];
 
 #[derive(Debug)]
 pub struct Config {
-    pub configuration_directory: PathBuf,
-    pub database_path: PathBuf,
     pub source_directory: PathBuf,
     pub target_directory: PathBuf,
     pub single_execution: bool,
     pub avoid_valid_overwrite: bool,
     pub skip_extensions: Vec<String>,
-    pub filebot_rename: bool,
-    pub filebot_format: String,
-    pub filebot_skip_failed: bool,
 }
 
 impl Config {
@@ -62,26 +51,16 @@ impl Config {
             }
         }
 
-        let directory = PathBuf::from(&values[CONFIGURATION_DIRECTORY]);
-        let database = directory.join("directory-bot.db");
-        values.insert(
-            DATABASE_CONNECTION.to_owned(),
-            database.to_string_lossy().into_owned(),
-        );
-
-        if directory.exists() {
-            let file = directory.join("directory-bot.properties");
-            match fs::read(&file) {
-                Ok(bytes) => {
-                    let parsed = properties::parse(&bytes)
-                        .with_context(|| format!("Invalid configuration file {}", file.display()))?;
-                    values.extend(parsed);
-                    info!("Ingested configuration file: {}", file.display());
-                }
-                Err(e) => error!("Could not load properties from file: {}: {e}", file.display()),
+        let file = Path::new(&values[CONFIGURATION_DIRECTORY]).join("directory-bot.properties");
+        match fs::read(&file) {
+            Ok(bytes) => {
+                let parsed = properties::parse(&bytes)
+                    .with_context(|| format!("Invalid configuration file {}", file.display()))?;
+                values.extend(parsed);
+                info!("Ingested configuration file: {}", file.display());
             }
-        } else {
-            warn!("No configuration file provided");
+            Err(e) if e.kind() == ErrorKind::NotFound => info!("No configuration file: {}", file.display()),
+            Err(e) => error!("Could not load properties from file: {}: {e}", file.display()),
         }
 
         Self::from_values(&values)
@@ -106,14 +85,7 @@ impl Config {
             source_directory.display()
         );
 
-        let connection = text(DATABASE_CONNECTION);
         Ok(Self {
-            configuration_directory: text(CONFIGURATION_DIRECTORY).into(),
-            // Files written for the Java version may hold a JDBC URL.
-            database_path: connection
-                .strip_prefix("jdbc:sqlite:")
-                .unwrap_or(&connection)
-                .into(),
             source_directory,
             target_directory,
             single_execution: flag(SINGLE_EXECUTION),
@@ -123,9 +95,6 @@ impl Config {
                 .filter(|extension| !extension.is_empty())
                 .map(str::to_owned)
                 .collect(),
-            filebot_rename: flag(FILEBOT_RENAME_ENABLE),
-            filebot_format: text(FILEBOT_RENAME_FORMAT),
-            filebot_skip_failed: flag(FILEBOT_SKIP_RENAME_FAILED_FILES),
         })
     }
 }
@@ -160,14 +129,9 @@ mod tests {
     }
 
     #[test]
-    fn normalises_directories_and_strips_jdbc_prefix() {
-        let config = Config::from_values(&values(&[
-            ("source.directory", "/data//media/"),
-            ("database.connection", "jdbc:sqlite:/config/x.db"),
-        ]))
-        .unwrap();
+    fn normalises_directories() {
+        let config = Config::from_values(&values(&[("source.directory", "/data//media/")])).unwrap();
         assert_eq!(config.source_directory.to_str(), Some("/data/media"));
-        assert_eq!(config.database_path.to_str(), Some("/config/x.db"));
     }
 
     #[test]
