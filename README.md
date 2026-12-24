@@ -47,3 +47,10 @@ Needs Rust and a C compiler (`build-essential` on Debian and Ubuntu).
 cargo test
 docker build -f src/docker/Dockerfile -t directory-bot .
 ```
+
+### Releases
+
+Every push to `main` is checked and then released by [semantic-release](https://semantic-release.gitbook.io), based on
+the [Conventional Commits](https://www.conventionalcommits.org) since the last tag: `feat:` and breaking changes (`!`)
+make a minor release, `fix:` and `perf:` a patch, and other types none. A release updates `CHANGELOG.md` and the version,
+tags the commit, attaches the binaries to a GitHub release and publishes the Docker images, including `latest`.
