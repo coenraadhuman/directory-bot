@@ -1,5 +1,19 @@
 # Changelog
 
+## [1.1.0](https://github.com/coenraadhuman/directory-bot/compare/1.0.0...1.1.0) (2026-12-24)
+
+### ⚠ BREAKING CHANGES
+
+* remove filebot integration
+
+### Features
+
+* remove filebot integration ([d9e629a](https://github.com/coenraadhuman/directory-bot/commit/d9e629a41e971f6fdab121f6939c8e812921d6b4))
+
+### Continuous Integration
+
+* release with semantic-release ([1850f70](https://github.com/coenraadhuman/directory-bot/commit/1850f701b270b1ac297caa92e1ffe1551e72c3c7))
+
 <table>
   <thead>
     <tr>
