@@ -236,3 +236,5 @@ gradle-app.setting
 *.hprof
 
 # End of https://www.toptal.com/developers/gitignore/api/gradle,java,macos,intellij+all,visualstudiocode,linux,windows
+# Rust
+/target/

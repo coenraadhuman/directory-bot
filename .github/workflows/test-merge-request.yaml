@@ -12,14 +12,11 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v4
 
-      - name: Set up JDK
-        uses: actions/setup-java@v4
-        with:
-          distribution: 'temurin'
-          java-version: '21'
+      - name: Check formatting
+        run: cargo fmt --check
 
-      - name: Grant execute permission for gradlew
-        run: chmod +x gradlew
+      - name: Lint
+        run: cargo clippy --all-targets --locked -- -D warnings
 
-      - name: Build with Gradle
-        run: ./gradlew clean build
+      - name: Test
+        run: cargo test --locked

@@ -17,6 +17,18 @@
       <td colspan="7"><em><strong>Unreleased</strong></em>
     </tr>
     <tr>
+      <td>1.0.0</td>
+      <td>Feature</td>
+      <td>Rust rewrite.</td>
+      <td>X</td>
+      <td> </td>
+      <td><a href="mailto:coenraad.human@proton.me">Coenraad Human</a></td>
+      <td><a href="mailto:coenraad.human@proton.me">Coenraad Human</a></td>
+    </tr>
+    <tr>
+      <td colspan="7"><em><strong>Release: 0.15.0</strong></em></td>
+    </tr>
+    <tr>
       <td>0.15.0</td>
       <td>Feature</td>
       <td>Skip file extensions database usage for previously renamed file.</td>

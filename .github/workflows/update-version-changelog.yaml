@@ -17,17 +17,8 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Set up JDK
-        uses: actions/setup-java@v4
-        with:
-          distribution: 'temurin'
-          java-version: '21'
-
-      - name: Grant execute permission for gradlew
-        run: chmod +x gradlew
-
-      - name: Build with Gradle
-        run: ./gradlew build
+      - name: Test
+        run: cargo test --locked
 
       - name: Calculate Version
         uses: addnab/docker-run-action@v3
@@ -47,11 +38,11 @@ jobs:
             calculated_version=$(gib version -p /app)
             echo "Calculated version: $calculated_version"
 
-            echo "==============================="
-            echo "Replace version in build.gradle"
-            echo "==============================="
-            sed -i "s/^version = '[^']*'/version = "\'$(echo $calculated_version)\'"/" build.gradle
-            echo "Updated build.gradle with new version value."
+            echo "============================="
+            echo "Replace version in Cargo.toml"
+            echo "============================="
+            sed -i "s/^version = \"[^\"]*\"/version = \"$calculated_version\"/" Cargo.toml
+            echo "Updated Cargo.toml with new version value."
 
             echo "=================="
             echo "Generate Changelog"
@@ -72,11 +63,14 @@ jobs:
           echo "VERSION=$version" >> $GITHUB_ENV
           rm version.txt
 
+      - name: Update version in Cargo.lock
+        run: cargo update --workspace
+
       - name: Commit Changes
         run: |
           git config --global user.name "$(git log -1 --pretty=%an)"
           git config --global user.email "$(git log -1 --pretty=%ae)"
-          git add ./build.gradle
+          git add ./Cargo.toml ./Cargo.lock
           git add ./CHANGELOG.md
           git commit --amend --no-edit
           git push -f

@@ -1,21 +1,20 @@
-FROM eclipse-temurin:21-jdk-jammy AS builder
+FROM rust:1-alpine AS builder
+
+RUN apk add --no-cache musl-dev
 
 WORKDIR /build
-COPY ../.. .
-RUN ./gradlew clean build
+COPY . .
+# Statically linked, so it runs on any base image
+RUN cargo build --release --locked
 
-FROM eclipse-temurin:21-jre-jammy
+FROM debian:bookworm-slim
 
-RUN apt-get update && apt-get install -y gosu
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends gosu tzdata \
+    && rm -rf /var/lib/apt/lists/*
 
-WORKDIR /config
-COPY --from=builder /build/build/resources/main/directory-bot.properties directory-bot.properties
+COPY src/docker/directory-bot.properties /config/directory-bot.properties
+COPY --from=builder /build/target/release/directory-bot /app/directory-bot
+COPY --chmod=755 src/docker/entrypoint.sh /entrypoint.sh
 
-WORKDIR /app
-COPY --from=builder /build/build/libs/directory-bot-*.jar directory-bot.jar
-
-WORKDIR /
-COPY --from=builder /build/src/docker/entrypoint.sh entrypoint.sh
-RUN chmod +x entrypoint.sh
-
-ENTRYPOINT ["./entrypoint.sh", "java", "-jar", "/app/directory-bot.jar"]
+ENTRYPOINT ["/entrypoint.sh", "/app/directory-bot"]

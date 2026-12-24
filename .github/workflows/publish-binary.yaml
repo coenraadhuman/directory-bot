@@ -30,29 +30,24 @@ jobs:
             gib changelog -p /app > RELEASE_CHANGELOG.md
             echo "Updated CHANGELOG.md"
 
-      - name: Set up JDK
-        uses: actions/setup-java@v4
-        with:
-          distribution: 'temurin'
-          java-version: '21'
-
-      - name: Grant execute permission for gradlew
-        run: chmod +x gradlew
-
-      - name: Build with Gradle
-        run: ./gradlew clean build
+      - name: Build static binary
+        run: |
+          sudo apt-get update && sudo apt-get install -y musl-tools
+          rustup target add x86_64-unknown-linux-musl
+          cargo build --release --locked --target x86_64-unknown-linux-musl
+          cp target/x86_64-unknown-linux-musl/release/directory-bot directory-bot-${{ github.event.client_payload.tag }}-linux-amd64
 
       - name: Publish release artifacts
         uses: actions/upload-artifact@v4
         with:
           name: directory-bot-${{ github.event.client_payload.tag }}
-          path: "./build/libs/directory-bot-*.jar"
+          path: "./directory-bot-*-linux-amd64"
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           draft: true
-          files: "./build/libs/directory-bot-*.jar"
+          files: "./directory-bot-*-linux-amd64"
           body_path: RELEASE_CHANGELOG.md
         env:
           GITHUB_TOKEN: ${{ secrets.RELEASE_DRAFT }}
