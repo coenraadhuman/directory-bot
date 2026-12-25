@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.1.2](https://github.com/coenraadhuman/directory-bot/compare/1.1.1...1.1.2) (2026-12-25)
+
+### Bug Fixes
+
+* report failed syncs in the exit code, make moves atomic and quieten logs ([3650592](https://github.com/coenraadhuman/directory-bot/commit/3650592963a4b267d82bedde4834e20bc99168f2))
+
 ## [1.1.1](https://github.com/coenraadhuman/directory-bot/compare/1.1.0...1.1.1) (2026-12-25)
 
 ### Bug Fixes

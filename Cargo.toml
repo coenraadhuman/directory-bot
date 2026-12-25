@@ -1,6 +1,6 @@
 [package]
 name = "directory-bot"
-version = "1.1.1"
+version = "1.1.2"
 edition = "2024"
 description = "Symlinks a source directory into a target directory and keeps the two tidy"
 repository = "https://github.com/coenraadhuman/directory-bot"
