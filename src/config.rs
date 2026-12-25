@@ -4,8 +4,8 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, ensure};
-use log::{error, info};
+use anyhow::{Context, Result, bail, ensure};
+use log::info;
 
 use crate::properties;
 
@@ -60,7 +60,10 @@ impl Config {
                 info!("Ingested configuration file: {}", file.display());
             }
             Err(e) if e.kind() == ErrorKind::NotFound => info!("No configuration file: {}", file.display()),
-            Err(e) => error!("Could not load properties from file: {}: {e}", file.display()),
+            Err(e) => {
+                return Err(e)
+                    .with_context(|| format!("Could not read configuration file {}", file.display()));
+            }
         }
 
         Self::from_values(&values)
@@ -68,7 +71,7 @@ impl Config {
 
     fn from_values(values: &HashMap<String, String>) -> Result<Self> {
         let text = |key: &str| values.get(key).cloned().unwrap_or_default();
-        let flag = |key: &str| text(key).eq_ignore_ascii_case("true");
+        let flag = |key: &str| parse_flag(key, &text(key));
         let directory = |key: &str| -> Result<PathBuf> {
             let value = values
                 .get(key)
@@ -88,14 +91,23 @@ impl Config {
         Ok(Self {
             source_directory,
             target_directory,
-            single_execution: flag(SINGLE_EXECUTION),
-            avoid_valid_overwrite: flag(AVOID_VALID_OVERWRITE),
+            single_execution: flag(SINGLE_EXECUTION)?,
+            avoid_valid_overwrite: flag(AVOID_VALID_OVERWRITE)?,
             skip_extensions: text(SKIP_FILE_EXTENSIONS)
                 .split(',')
                 .filter(|extension| !extension.is_empty())
                 .map(str::to_owned)
                 .collect(),
         })
+    }
+}
+
+/// Rejects anything else, because a typo must not silently switch off a safeguard.
+fn parse_flag(key: &str, text: &str) -> Result<bool> {
+    match text.trim().to_ascii_lowercase().as_str() {
+        "true" => Ok(true),
+        "false" => Ok(false),
+        _ => bail!("{key} must be true or false, not: {text:?}"),
     }
 }
 
@@ -113,11 +125,16 @@ mod tests {
     use super::*;
 
     fn values(extra: &[(&str, &str)]) -> HashMap<String, String> {
-        [("source.directory", "/s"), ("target.directory", "/t")]
-            .iter()
-            .chain(extra)
-            .map(|(k, v)| (k.to_string(), v.to_string()))
-            .collect()
+        [
+            ("source.directory", "/s"),
+            ("target.directory", "/t"),
+            ("single.execution", "false"),
+            ("symlink.creation.avoid.valid.overwrite", "true"),
+        ]
+        .iter()
+        .chain(extra)
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect()
     }
 
     #[test]
@@ -144,5 +161,26 @@ mod tests {
     fn rejects_missing_or_identical_directories() {
         assert!(Config::from_values(&HashMap::new()).is_err());
         assert!(Config::from_values(&values(&[("target.directory", "/s/")])).is_err());
+    }
+
+    #[test]
+    fn flags_ignore_case_and_surrounding_blanks() {
+        for (text, expected) in [
+            ("true ", true),
+            (" TRUE", true),
+            ("false ", false),
+            ("False", false),
+        ] {
+            let config = Config::from_values(&values(&[(AVOID_VALID_OVERWRITE, text)])).unwrap();
+            assert_eq!(config.avoid_valid_overwrite, expected, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn rejects_flags_that_are_not_true_or_false() {
+        for text in ["yes", "1", ""] {
+            let error = Config::from_values(&values(&[(AVOID_VALID_OVERWRITE, text)])).unwrap_err();
+            assert!(error.to_string().contains(AVOID_VALID_OVERWRITE), "{error}");
+        }
     }
 }

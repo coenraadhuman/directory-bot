@@ -1,7 +1,7 @@
 //! Runs the real binary against temporary directories.
 
 use std::fs;
-use std::os::unix::fs::symlink;
+use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread::sleep;
@@ -197,15 +197,23 @@ fn needs_only_environment_variables() {
 
 #[test]
 fn stops_promptly_on_sigterm() {
-    let bot = Bot::new("single.execution=false\n");
+    let bot = Bot::new("");
     bot.write("source/a.mkv", "a");
-    let mut child = bot.command().stdout(Stdio::null()).spawn().unwrap();
+    // Without the setting the bot keeps running, so only the signal can end it.
+    let mut child = bot
+        .command()
+        .env_remove("DIRECTORY_BOT_SINGLE_EXECUTION")
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
 
     let deadline = Instant::now() + Duration::from_secs(5);
     while !bot.path("target/a.mkv").is_symlink() {
         assert!(Instant::now() < deadline, "first sync did not finish");
         sleep(Duration::from_millis(20));
     }
+    sleep(Duration::from_millis(300));
+    assert!(child.try_wait().unwrap().is_none(), "stopped by itself");
     assert!(
         Command::new("kill")
             .arg(child.id().to_string())
@@ -219,4 +227,106 @@ fn stops_promptly_on_sigterm() {
         sleep(Duration::from_millis(20));
     }
     assert!(child.wait().unwrap().success());
+}
+
+#[test]
+fn keeps_the_target_when_the_source_is_an_empty_mount_point() {
+    let bot = Bot::new("");
+    bot.write("source/a.mkv", "a");
+    bot.sync();
+    fs::rename(bot.path("source"), bot.path("unmounted")).unwrap();
+    fs::create_dir(bot.path("source")).unwrap();
+    bot.write("target/new.mkv", "new");
+
+    let log = bot.sync();
+    assert_eq!(bot.target_files(), ["a.mkv", "new.mkv"]);
+    assert!(!bot.path("source/new.mkv").exists());
+    assert!(log.contains("ERROR"), "{log}");
+}
+
+#[test]
+fn keeps_symlinks_whose_target_cannot_be_checked() {
+    let bot = Bot::new("");
+    bot.write("source/locked/a.mkv", "a");
+    bot.sync();
+    let locked = bot.path("source/locked");
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+
+    bot.sync();
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(bot.target_files(), ["locked/a.mkv"]);
+}
+
+#[test]
+fn keeps_a_valid_symlink_by_default() {
+    let bot = Bot::new("");
+    bot.write("source/a.mkv", "a");
+    let other = bot.write("other.mkv", "other");
+    symlink(&other, bot.path("target/a.mkv")).unwrap();
+
+    bot.sync();
+    assert_eq!(fs::read_link(bot.path("target/a.mkv")).unwrap(), other);
+}
+
+#[test]
+fn leaves_symlinked_directories_and_dangling_source_symlinks_alone() {
+    let bot = Bot::new("");
+    bot.write("outside/a.mkv", "a");
+    symlink(bot.path("outside"), bot.path("source/directory")).unwrap();
+    symlink(bot.path("gone"), bot.path("source/dangling.mkv")).unwrap();
+
+    let log = bot.sync();
+    assert!(!log.contains("Created symlink"), "{log}");
+    assert!(!bot.path("target/directory").exists());
+}
+
+#[test]
+fn moves_files_between_file_systems() {
+    let bot = Bot::new("");
+    let other = tempfile::tempdir_in("/dev/shm").unwrap();
+    assert_ne!(
+        fs::metadata(other.path()).unwrap().dev(),
+        fs::metadata(bot.path("source")).unwrap().dev(),
+        "this test needs two file systems"
+    );
+    let properties = format!(
+        "source.directory={}\ntarget.directory={}\n",
+        bot.path("source").display(),
+        other.path().display()
+    );
+    fs::write(bot.path("config/directory-bot.properties"), properties).unwrap();
+    fs::write(other.path().join("a.mkv"), "a").unwrap();
+
+    bot.sync();
+    assert_eq!(fs::read_to_string(bot.path("source/a.mkv")).unwrap(), "a");
+    bot.sync();
+    assert!(other.path().join("a.mkv").is_symlink());
+}
+
+#[test]
+fn refuses_to_run_with_an_unreadable_configuration_file() {
+    let bot = Bot::new("");
+    bot.write("source/a.mkv", "a");
+    let file = bot.path("config/directory-bot.properties");
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o000)).unwrap();
+
+    let output = bot
+        .command()
+        .env("DIRECTORY_BOT_SOURCE_DIRECTORY", bot.path("source"))
+        .env("DIRECTORY_BOT_TARGET_DIRECTORY", bot.path("target"))
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(bot.target_files().is_empty());
+}
+
+#[test]
+fn refuses_to_run_with_a_malformed_configuration_file() {
+    let bot = Bot::new("a=\\u12\n");
+    bot.write("source/a.mkv", "a");
+
+    let output = bot.command().output().unwrap();
+    let message = String::from_utf8(output.stderr).unwrap();
+    assert!(!output.status.success());
+    assert!(message.contains("Invalid configuration file"), "{message}");
 }

@@ -20,7 +20,8 @@ docker run \
 ## Configuration
 
 Settings are read from the environment, where `source.directory` becomes `DIRECTORY_BOT_SOURCE_DIRECTORY`, and from an
-optional `directory-bot.properties` mounted in `/config`. The file wins when both are present.
+optional `directory-bot.properties` mounted in `/config`. The file wins when both are present. The bot refuses to start
+when the file exists but cannot be read, or when a `true`/`false` setting has any other value.
 
 | Property | Default | Description |
 |---|---|---|
@@ -32,6 +33,13 @@ optional `directory-bot.properties` mounted in `/config`. The file wins when bot
 | `skip.file.extensions` | none | Comma separated, without spaces: `.txt,.nfo` |
 
 Set `RUST_LOG=warn` for quieter logs, and `TZ` for local timestamps.
+
+## Safeguards
+
+- When the source directory is empty while the target directory has symlinks into it, the sync is skipped: the source is
+  probably not mounted. If you emptied it on purpose, remove those symlinks yourself.
+- Moves between file systems are copied to a hidden `.directory-bot-partial-*` file first, which only gets its real name
+  once complete. After a killed run the next sync starts that copy again.
 
 ## Development
 

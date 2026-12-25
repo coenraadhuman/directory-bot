@@ -155,4 +155,10 @@ mod tests {
         assert_eq!(parse(b"a=caf\xe9").unwrap(), [pair("a", "café")]);
         assert_eq!(pairs("a=café"), [pair("a", "café")]);
     }
+
+    #[test]
+    fn resolves_control_escapes_and_drops_a_final_lone_backslash() {
+        assert_eq!(pairs(r"a=\n\r\f"), [pair("a", "\n\r\x0c")]);
+        assert_eq!(unescape("a\\").unwrap(), "a");
+    }
 }

@@ -23,30 +23,33 @@ fn main() -> Result<()> {
     let stop = install_signal_handlers()?;
 
     let syncer = Syncer::new(&config, &stop);
-
-    loop {
-        info!("Executing sync");
-        let start = Instant::now();
-        syncer.run();
-        let elapsed = start.elapsed();
-        info!("Sync took: {} ms", elapsed.as_millis());
-
-        if config.single_execution || stop.load(Ordering::Relaxed) {
-            break;
-        }
-
-        // Back off for as long as the sync took, so slow disks get some rest.
-        let pause = elapsed.max(MINIMUM_PAUSE);
-        info!("Next execution in: {} s", pause.as_secs());
-        if !sleep_unless_stopped(pause, &stop) {
-            break;
-        }
-    }
+    run_repeatedly(config.single_execution, MINIMUM_PAUSE, &stop, || syncer.run());
 
     if stop.load(Ordering::Relaxed) {
         info!("Received stop signal, shutting down");
     }
     Ok(())
+}
+
+fn run_repeatedly(once: bool, minimum_pause: Duration, stop: &AtomicBool, mut sync: impl FnMut()) {
+    loop {
+        info!("Executing sync");
+        let start = Instant::now();
+        sync();
+        let elapsed = start.elapsed();
+        info!("Sync took: {} ms", elapsed.as_millis());
+
+        if once || stop.load(Ordering::Relaxed) {
+            return;
+        }
+
+        // Back off for as long as the sync took, so slow disks get some rest.
+        let pause = elapsed.max(minimum_pause);
+        info!("Next execution in: {} s", pause.as_secs());
+        if !sleep_unless_stopped(pause, stop) {
+            return;
+        }
+    }
 }
 
 fn init_logging() {
@@ -90,4 +93,29 @@ fn sleep_unless_stopped(duration: Duration, stop: &AtomicBool) -> bool {
         thread::sleep(remaining.min(Duration::from_millis(250)));
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn count_runs(once: bool, stop_at: u32) -> u32 {
+        let stop = AtomicBool::new(false);
+        let mut runs = 0;
+        run_repeatedly(once, Duration::ZERO, &stop, || {
+            runs += 1;
+            stop.store(runs == stop_at, Ordering::Relaxed);
+        });
+        runs
+    }
+
+    #[test]
+    fn repeats_until_stopped() {
+        assert_eq!(count_runs(false, 3), 3);
+    }
+
+    #[test]
+    fn single_execution_runs_once() {
+        assert_eq!(count_runs(true, 3), 1);
+    }
 }
