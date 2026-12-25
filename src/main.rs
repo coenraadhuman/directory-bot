@@ -9,7 +9,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
-use log::info;
+use log::{error, info};
 
 use crate::config::Config;
 use crate::sync::Syncer;
@@ -23,7 +23,7 @@ fn main() -> Result<()> {
     let stop = install_signal_handlers()?;
 
     let syncer = Syncer::new(&config, &stop);
-    run_repeatedly(config.single_execution, MINIMUM_PAUSE, &stop, || syncer.run());
+    run_repeatedly(config.single_execution, MINIMUM_PAUSE, &stop, || syncer.run())?;
 
     if stop.load(Ordering::Relaxed) {
         info!("Received stop signal, shutting down");
@@ -31,23 +31,35 @@ fn main() -> Result<()> {
     Ok(())
 }
 
-fn run_repeatedly(once: bool, minimum_pause: Duration, stop: &AtomicBool, mut sync: impl FnMut()) {
+/// Only a single execution returns the failure of a sync; otherwise the next run tries again.
+fn run_repeatedly(
+    once: bool,
+    minimum_pause: Duration,
+    stop: &AtomicBool,
+    mut sync: impl FnMut() -> Result<()>,
+) -> Result<()> {
     loop {
         info!("Executing sync");
         let start = Instant::now();
-        sync();
+        let result = sync();
         let elapsed = start.elapsed();
         info!("Sync took: {} ms", elapsed.as_millis());
 
-        if once || stop.load(Ordering::Relaxed) {
-            return;
+        if once {
+            return result;
+        }
+        if let Err(e) = result {
+            error!("{e:#}");
+        }
+        if stop.load(Ordering::Relaxed) {
+            return Ok(());
         }
 
         // Back off for as long as the sync took, so slow disks get some rest.
         let pause = elapsed.max(minimum_pause);
         info!("Next execution in: {} s", pause.as_secs());
         if !sleep_unless_stopped(pause, stop) {
-            return;
+            return Ok(());
         }
     }
 }
@@ -105,7 +117,9 @@ mod tests {
         run_repeatedly(once, Duration::ZERO, &stop, || {
             runs += 1;
             stop.store(runs == stop_at, Ordering::Relaxed);
-        });
+            Ok(())
+        })
+        .unwrap();
         runs
     }
 
@@ -117,5 +131,24 @@ mod tests {
     #[test]
     fn single_execution_runs_once() {
         assert_eq!(count_runs(true, 3), 1);
+    }
+
+    #[test]
+    fn a_failed_single_execution_is_reported() {
+        let stop = AtomicBool::new(false);
+        assert!(run_repeatedly(true, Duration::ZERO, &stop, || anyhow::bail!("failed")).is_err());
+    }
+
+    #[test]
+    fn continues_after_a_failed_sync() {
+        let stop = AtomicBool::new(false);
+        let mut runs = 0;
+        let result = run_repeatedly(false, Duration::ZERO, &stop, || {
+            runs += 1;
+            stop.store(runs == 3, Ordering::Relaxed);
+            anyhow::bail!("failed")
+        });
+        assert!(result.is_ok());
+        assert_eq!(runs, 3);
     }
 }

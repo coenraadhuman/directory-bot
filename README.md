@@ -21,7 +21,8 @@ docker run \
 
 Settings are read from the environment, where `source.directory` becomes `DIRECTORY_BOT_SOURCE_DIRECTORY`, and from an
 optional `directory-bot.properties` mounted in `/config`. The file wins when both are present. The bot refuses to start
-when the file exists but cannot be read, or when a `true`/`false` setting has any other value.
+when the file exists but cannot be read, or when a `true`/`false` setting has any other value. Unknown properties in the
+file are ignored with a warning.
 
 | Property | Default | Description |
 |---|---|---|
@@ -32,7 +33,12 @@ when the file exists but cannot be read, or when a `true`/`false` setting has an
 | `symlink.creation.avoid.valid.overwrite` | `true` | On a name clash, add a checksum to the new symlink instead of replacing the existing one |
 | `skip.file.extensions` | none | Comma separated, without spaces: `.txt,.nfo` |
 
-Set `RUST_LOG=warn` for quieter logs, and `TZ` for local timestamps.
+Set `RUST_LOG=warn` for quieter logs, `RUST_LOG=debug` to see every file that is checked or skipped, and `TZ` for local
+timestamps.
+
+With `single.execution` the exit code is 1 when the sync was skipped or any file failed: the reason is on stderr, failed
+files are in the log.
+Otherwise errors are only logged, and the next sync tries again.
 
 ## Safeguards
 

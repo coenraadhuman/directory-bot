@@ -6,7 +6,10 @@ use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use log::{error, info, warn};
+use anyhow::{Context, Result, bail, ensure};
+use log::{debug, error, info, warn};
+use rustix::fs::{CWD, RenameFlags, renameat_with};
+use rustix::io::Errno;
 use walkdir::WalkDir;
 
 use crate::config::Config;
@@ -26,36 +29,37 @@ impl<'a> Syncer<'a> {
         Self { config, stop }
     }
 
-    pub fn run(&self) {
+    /// A file that fails does not keep the others from being synced, but does fail the sync.
+    pub fn run(&self) -> Result<()> {
         let source = &self.config.source_directory;
         let target = &self.config.target_directory;
 
         // A source that is not mounted makes every symlink look invalid, and the clean-up below would
         // empty the target directory.
-        match is_empty(source) {
-            Err(e) => {
-                error!(
-                    "Skipping sync, source directory: {} is not readable: {e}",
-                    source.display()
-                );
-                return;
-            }
-            Ok(true) if self.target_links_into_source() => {
-                error!(
-                    "Skipping sync, source directory: {} is empty while target directory: {} has symlinks into it, \
-                     is it mounted?",
-                    source.display(),
-                    target.display()
-                );
-                return;
-            }
-            Ok(_) => {}
+        let source_is_empty = is_empty(source).with_context(|| {
+            format!(
+                "Skipping sync, source directory: {} is not readable",
+                source.display()
+            )
+        })?;
+        if source_is_empty && self.target_links_into_source() {
+            bail!(
+                "Skipping sync, source directory: {} is empty while target directory: {} has symlinks into it, \
+                 is it mounted?",
+                source.display(),
+                target.display()
+            );
         }
 
-        self.for_each_file(source, target, |file| self.link_into_target(file));
-        // Only moves the file; the next run creates its symlink.
-        self.for_each_file(target, source, |file| self.move_into_source(file));
-        self.for_each_file(target, source, remove_if_dangling);
+        let failures = self.for_each_file(source, target, |file| self.link_into_target(file))
+            // Only moves the file; the next run creates its symlink.
+            + self.for_each_file(target, source, |file| self.move_into_source(file))
+            + self.for_each_file(target, source, remove_if_dangling);
+        ensure!(
+            failures == 0,
+            "Sync finished with {failures} failed file(s), see the log"
+        );
+        Ok(())
     }
 
     fn target_links_into_source(&self) -> bool {
@@ -68,24 +72,31 @@ impl<'a> Syncer<'a> {
     }
 
     /// Visits everything below `root` that is not a directory. `exclude` is not entered, for setups
-    /// where one directory lives inside the other.
-    fn for_each_file(&self, root: &Path, exclude: &Path, action: impl Fn(&Path)) {
+    /// where one directory lives inside the other. Returns how many files failed.
+    fn for_each_file(&self, root: &Path, exclude: &Path, action: impl Fn(&Path) -> Result<()>) -> usize {
         let entries = WalkDir::new(root)
             .sort_by_file_name()
             .into_iter()
             .filter_entry(|entry| entry.path() != exclude);
 
+        let mut failures = 0;
         for entry in entries {
             if self.stop.load(Ordering::Relaxed) {
-                return;
+                break;
             }
             match entry {
                 // `is_dir` follows symlinks: symlinked directories are left alone as well.
                 Ok(entry) if entry.path().is_dir() || self.is_skipped(entry.path()) => {}
-                Ok(entry) => action(entry.path()),
+                Ok(entry) => {
+                    if let Err(e) = action(entry.path()) {
+                        error!("{e:#}");
+                        failures += 1;
+                    }
+                }
                 Err(e) => warn!("Could not read below: {}: {e}", root.display()),
             }
         }
+        failures
     }
 
     fn is_skipped(&self, file: &Path) -> bool {
@@ -100,68 +111,63 @@ impl<'a> Syncer<'a> {
             .find(|extension| name.ends_with(extension.as_bytes()));
 
         if let Some(extension) = matched {
-            info!("Skipping extension: {extension} for file: {}", file.display());
+            debug!("Skipping extension: {extension} for file: {}", file.display());
         }
         matched.is_some()
     }
 
-    fn link_into_target(&self, source_file: &Path) {
+    fn link_into_target(&self, source_file: &Path) -> Result<()> {
         if is_missing(source_file) {
             warn!(
                 "Skipping source file: {}, it is an invalid symlink or was removed",
                 source_file.display()
             );
-            return;
+            return Ok(());
         }
 
-        let Some(link) = rebase(
+        let link = rebase(
             source_file,
             &self.config.source_directory,
             &self.config.target_directory,
-        ) else {
-            return;
-        };
-
-        info!(
+        )?;
+        debug!(
             "Processing source file: {} with determined symlink: {}",
             source_file.display(),
             link.display()
         );
-        if let Err(e) = create_symlink(source_file, &link, self.config.avoid_valid_overwrite) {
-            error!(
-                "Could not create symlink: {} for source file: {}: {e}",
+        create_symlink(source_file, &link, self.config.avoid_valid_overwrite).with_context(|| {
+            format!(
+                "Could not create symlink: {} for source file: {}",
                 link.display(),
                 source_file.display()
-            );
-        }
+            )
+        })
     }
 
-    fn move_into_source(&self, target_file: &Path) {
+    fn move_into_source(&self, target_file: &Path) -> Result<()> {
         if !fs::symlink_metadata(target_file).is_ok_and(|metadata| metadata.is_file()) {
-            return;
+            return Ok(());
         }
-        let Some(destination) = rebase(
+
+        let destination = rebase(
             target_file,
             &self.config.target_directory,
             &self.config.source_directory,
-        ) else {
-            return;
-        };
-
+        )?;
         info!(
             "Processing existing file: {} in target directory that should be moved to source directory: {}",
             target_file.display(),
             destination.display()
         );
-        let result =
-            create_parent(&destination).and_then(|()| move_file(target_file, &destination, self.stop));
-        if let Err(e) = result {
-            error!(
-                "Could not move file: {} in target directory to source directory: {}: {e}",
-                target_file.display(),
-                destination.display()
-            );
-        }
+        create_parent(&destination)
+            .and_then(|()| move_file(target_file, &destination, self.stop))
+            .with_context(|| {
+                format!(
+                    "Could not move file: {} in target directory to source directory: {}",
+                    target_file.display(),
+                    destination.display()
+                )
+            })
     }
 }
 
@@ -170,8 +176,11 @@ fn is_empty(directory: &Path) -> io::Result<bool> {
     Ok(first.is_none())
 }
 
-fn rebase(file: &Path, from: &Path, to: &Path) -> Option<PathBuf> {
-    file.strip_prefix(from).ok().map(|relative| to.join(relative))
+fn rebase(file: &Path, from: &Path, to: &Path) -> Result<PathBuf> {
+    let relative = file
+        .strip_prefix(from)
+        .with_context(|| format!("{} is not inside {}", file.display(), from.display()))?;
+    Ok(to.join(relative))
 }
 
 fn create_symlink(source_file: &Path, wanted: &Path, avoid_overwrite: bool) -> io::Result<()> {
@@ -184,7 +193,7 @@ fn create_symlink(source_file: &Path, wanted: &Path, avoid_overwrite: bool) -> i
 
     match fs::read_link(&link) {
         Ok(existing) if existing == source_file => {
-            info!(
+            debug!(
                 "Skipping creation of symlink: {}, already exists for source file: {}",
                 link.display(),
                 source_file.display()
@@ -225,13 +234,13 @@ fn clash_name(file_name: &OsStr, source_file: &Path) -> OsString {
     OsString::from_vec([&name[..dot], checksum.as_bytes(), &name[dot..]].concat())
 }
 
-fn remove_if_dangling(file: &Path) {
+fn remove_if_dangling(file: &Path) -> Result<()> {
     if file.is_symlink() && is_missing(file) {
         info!("Found invalid symlink: {} removing it", file.display());
-        if let Err(e) = fs::remove_file(file) {
-            error!("Could not remove invalid symlink: {}: {e}", file.display());
-        }
+        fs::remove_file(file)
+            .with_context(|| format!("Could not remove invalid symlink: {}", file.display()))?;
     }
+    Ok(())
 }
 
 /// Whether the file, after following symlinks, is known not to exist. Other failures, such as a
@@ -257,9 +266,9 @@ fn create_parent(file: &Path) -> io::Result<()> {
 
 /// Moves without ever replacing an existing destination, also between file systems.
 fn move_file(from: &Path, to: &Path, stop: &AtomicBool) -> io::Result<()> {
-    // `rename` silently replaces its destination, so check first.
+    // Between file systems this fails before a pointless copy.
     ensure_absent(to)?;
-    match fs::rename(from, to) {
+    match rename_without_replacing(from, to) {
         Err(e) if e.kind() == io::ErrorKind::CrossesDevices => copy_then_remove(from, to, stop),
         result => result,
     }
@@ -278,7 +287,8 @@ fn copy_then_remove(from: &Path, to: &Path, stop: &AtomicBool) -> io::Result<()>
     let partial = partial_path(to);
     remove_if_present(&partial)?;
 
-    let result = copy_with_metadata(from, &partial, stop).and_then(|()| publish(&partial, to));
+    let result =
+        copy_with_metadata(from, &partial, stop).and_then(|()| rename_without_replacing(&partial, to));
     if result.is_err() {
         // The original is still there, and the error that matters is already being returned.
         let _ = fs::remove_file(&partial);
@@ -308,17 +318,18 @@ fn copy_with_metadata(from: &Path, to: &Path, stop: &AtomicBool) -> io::Result<(
     writer.sync_all()
 }
 
-/// Gives a complete copy its final name. A hard link fails atomically when the destination exists;
-/// file systems without hard links fall back to a check followed by a rename.
-fn publish(partial: &Path, to: &Path) -> io::Result<()> {
-    match fs::hard_link(partial, to) {
-        Ok(()) => fs::remove_file(partial),
-        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Err(e),
-        Err(_) => {
-            ensure_absent(to)?;
-            fs::rename(partial, to)
-        }
+/// `fs::rename` silently replaces its destination; this lets the kernel refuse that atomically.
+fn rename_without_replacing(from: &Path, to: &Path) -> io::Result<()> {
+    match renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE) {
+        // Not every kernel and file system knows the flag, NFS for example.
+        Err(Errno::INVAL | Errno::NOSYS | Errno::NOTSUP) => check_then_rename(from, to),
+        result => Ok(result?),
     }
+}
+
+fn check_then_rename(from: &Path, to: &Path) -> io::Result<()> {
+    ensure_absent(to)?;
+    fs::rename(from, to)
 }
 
 fn ensure_absent(path: &Path) -> io::Result<()> {
@@ -372,8 +383,9 @@ mod tests {
                 Path::new("/data/tv/data/x"),
                 Path::new("/data"),
                 Path::new("/links")
-            ),
-            Some(PathBuf::from("/links/tv/data/x"))
+            )
+            .unwrap(),
+            PathBuf::from("/links/tv/data/x")
         );
     }
 
@@ -462,7 +474,7 @@ mod tests {
         fs::write(config.source_directory.join("a.mkv"), "a").unwrap();
         fs::write(partial_path(&config.source_directory.join("b.mkv")), "b").unwrap();
 
-        Syncer::new(&config, &RUNNING).run();
+        Syncer::new(&config, &RUNNING).run().unwrap();
         assert_eq!(fs::read_dir(dir.path().join("target")).unwrap().count(), 1);
     }
 
@@ -471,22 +483,30 @@ mod tests {
         let (dir, config) = directories();
         fs::write(config.source_directory.join("a.mkv"), "a").unwrap();
 
-        Syncer::new(&config, &STOPPED).run();
+        Syncer::new(&config, &STOPPED).run().unwrap();
         assert_eq!(fs::read_dir(dir.path().join("target")).unwrap().count(), 0);
     }
 
     #[test]
-    fn publishes_by_renaming_when_hard_links_are_refused() {
-        let dir = tempfile::tempdir().unwrap();
-        let (from, to) = (dir.path().join("from"), dir.path().join("to"));
-        // Directories cannot be hard linked, which stands in for a file system without hard links.
-        fs::create_dir(&from).unwrap();
-        publish(&from, &to).unwrap();
-        assert!(to.is_dir() && !from.exists());
+    fn renaming_refuses_an_existing_destination() {
+        for rename in [rename_without_replacing, check_then_rename] {
+            let dir = tempfile::tempdir().unwrap();
+            let (from, to) = (dir.path().join("from"), dir.path().join("to"));
+            fs::write(&from, "new").unwrap();
+            fs::write(&to, "old").unwrap();
 
-        fs::create_dir(&from).unwrap();
-        assert!(publish(&from, &to).is_err());
-        assert!(from.is_dir());
+            assert_eq!(
+                rename(&from, &to).unwrap_err().kind(),
+                io::ErrorKind::AlreadyExists
+            );
+            assert_eq!(fs::read_to_string(&from).unwrap(), "new");
+            assert_eq!(fs::read_to_string(&to).unwrap(), "old");
+
+            fs::remove_file(&to).unwrap();
+            rename(&from, &to).unwrap();
+            assert_eq!(fs::read_to_string(&to).unwrap(), "new");
+            assert!(!from.exists());
+        }
     }
 
     fn directories() -> (tempfile::TempDir, Config) {

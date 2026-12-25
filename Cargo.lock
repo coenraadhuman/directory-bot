@@ -86,6 +86,7 @@ dependencies = [
  "env_logger",
  "log",
  "md5",
+ "rustix",
  "signal-hook",
  "tempfile",
  "walkdir",

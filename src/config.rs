@@ -5,7 +5,7 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail, ensure};
-use log::info;
+use log::{info, warn};
 
 use crate::properties;
 
@@ -56,6 +56,14 @@ impl Config {
             Ok(bytes) => {
                 let parsed = properties::parse(&bytes)
                     .with_context(|| format!("Invalid configuration file {}", file.display()))?;
+                for (key, _) in &parsed {
+                    if !SETTINGS.iter().any(|(known, _)| known == key) {
+                        warn!(
+                            "Unknown property: {key} in configuration file: {}",
+                            file.display()
+                        );
+                    }
+                }
                 values.extend(parsed);
                 info!("Ingested configuration file: {}", file.display());
             }

@@ -60,6 +60,15 @@ impl Bot {
         log
     }
 
+    /// Runs a sync that has to report failure, and returns everything it printed.
+    fn failing_sync(&self) -> String {
+        let output = self.command().output().unwrap();
+        let log = [output.stdout, output.stderr].concat();
+        let log = String::from_utf8(log).unwrap();
+        assert_eq!(output.status.code(), Some(1), "{log}");
+        log
+    }
+
     /// Everything in the target directory, except directories.
     fn target_files(&self) -> Vec<String> {
         fn collect(directory: &Path, files: &mut Vec<PathBuf>) {
@@ -95,6 +104,10 @@ fn links_files_and_is_idempotent() {
     assert_eq!(fs::read_link(bot.path("target/show/a.mkv")).unwrap(), file);
 
     let log = bot.sync();
+    assert!(!log.contains("a.mkv") && !log.contains("a.nfo"), "{log}");
+
+    let output = bot.command().env("RUST_LOG", "debug").output().unwrap();
+    let log = String::from_utf8(output.stdout).unwrap();
     assert!(log.contains("already exists") && !log.contains("ERROR"), "{log}");
 }
 
@@ -117,7 +130,8 @@ fn never_overwrites_a_source_file() {
     bot.write("source/a.mkv", "source");
     bot.write("target/a.mkv", "target");
 
-    bot.sync();
+    let log = bot.failing_sync();
+    assert!(log.contains("destination already exists"), "{log}");
     assert_eq!(fs::read_to_string(bot.path("source/a.mkv")).unwrap(), "source");
     assert_eq!(fs::read_to_string(bot.path("target/a.mkv")).unwrap(), "target");
 }
@@ -140,7 +154,8 @@ fn keeps_the_target_when_the_source_is_missing() {
     bot.sync();
     fs::rename(bot.path("source"), bot.path("unmounted")).unwrap();
 
-    bot.sync();
+    let log = bot.failing_sync();
+    assert!(log.contains("is not readable"), "{log}");
     assert!(bot.path("target/a.mkv").is_symlink());
 }
 
@@ -238,10 +253,10 @@ fn keeps_the_target_when_the_source_is_an_empty_mount_point() {
     fs::create_dir(bot.path("source")).unwrap();
     bot.write("target/new.mkv", "new");
 
-    let log = bot.sync();
+    let log = bot.failing_sync();
     assert_eq!(bot.target_files(), ["a.mkv", "new.mkv"]);
     assert!(!bot.path("source/new.mkv").exists());
-    assert!(log.contains("ERROR"), "{log}");
+    assert!(log.contains("is it mounted?"), "{log}");
 }
 
 #[test]
@@ -329,4 +344,38 @@ fn refuses_to_run_with_a_malformed_configuration_file() {
     let message = String::from_utf8(output.stderr).unwrap();
     assert!(!output.status.success());
     assert!(message.contains("Invalid configuration file"), "{message}");
+}
+
+#[test]
+fn reports_symlinks_that_cannot_be_removed() {
+    let bot = Bot::new("");
+    let locked = bot.path("target/locked");
+    fs::create_dir(&locked).unwrap();
+    symlink(bot.path("gone"), locked.join("dangling.mkv")).unwrap();
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o500)).unwrap();
+
+    let log = bot.failing_sync();
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(log.contains("Could not remove invalid symlink"), "{log}");
+}
+
+#[test]
+fn one_failure_does_not_stop_the_other_files() {
+    let bot = Bot::new("");
+    bot.write("source/a.mkv", "source");
+    bot.write("target/a.mkv", "target");
+    bot.write("source/b.mkv", "b");
+
+    bot.failing_sync();
+    assert!(bot.path("target/b.mkv").is_symlink());
+}
+
+#[test]
+fn warns_about_unknown_settings_in_the_configuration_file() {
+    let bot = Bot::new("skip.file.extension=.nfo\nsingle.execution=true\n");
+
+    let log = bot.sync();
+    let warnings: Vec<_> = log.lines().filter(|line| line.contains("WARN")).collect();
+    assert_eq!(warnings.len(), 1, "{log}");
+    assert!(warnings[0].contains("skip.file.extension"), "{log}");
 }
