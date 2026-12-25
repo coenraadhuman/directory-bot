@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.1.1](https://github.com/coenraadhuman/directory-bot/compare/1.1.0...1.1.1) (2026-12-25)
+
+### Bug Fixes
+
+* prevent truncated moves, link loss on an unmounted source and silent misconfiguration ([e00bfea](https://github.com/coenraadhuman/directory-bot/commit/e00bfeabf6bdbd19fb6c77538efddeddd3674353))
+
 ## [1.1.0](https://github.com/coenraadhuman/directory-bot/compare/1.0.0...1.1.0) (2026-12-24)
 
 ### ⚠ BREAKING CHANGES
